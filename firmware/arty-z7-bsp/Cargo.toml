@@ -1,0 +1,26 @@
+[package]
+name = "arty-z7-bsp"
+version = "0.1.0"
+edition = "2024"
+description = "Board Support Package (BSP) for the Arty Z7 board"
+repository = "https://github.com/ustgt-irs/zynq7000-rs"
+license = "MIT OR Apache-2.0"
+keywords = ["no-std", "arty-z7", "bare-metal", "amd", "zynq7000"]
+categories = ["embedded", "no-std", "hardware-support"]
+
+[dependencies]
+zynq7000 = { path = "../zynq7000", version = "0.6" }
+zynq7000-hal = { path = "../zynq7000-hal", version = "0.2" }
+bitbybit = "2"
+log = "0.4"
+arbitrary-int = "2"
+num_enum = { version = "0.7", default-features = false }
+thiserror = { version = "2", default-features = false }
+defmt = { version = "1", optional = true }
+
+[features]
+defmt = ["dep:defmt", "arbitrary-int/defmt", "zynq7000-hal/defmt"]
+
+[package.metadata.docs.rs]
+targets = ["armv7a-none-eabihf"]
+rustdoc-args = ["--generate-link-to-definition"]
