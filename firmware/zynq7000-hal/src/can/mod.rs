@@ -2,12 +2,12 @@
 //!
 //! Support for the Zynq-7000 processing-system CAN controllers.
 
-use arbitrary_int::{u2, u3, u4};
+use arbitrary_int::{u2, u3, u4, u11, u18};
 
 use zynq7000::{
     can::{
-        BASE_ADDR_0, BASE_ADDR_1, BaudRatePrescaler, BitTiming, EnableBit, MmioRegisters,
-        ModeSelect, SwReset,
+        BASE_ADDR_0, BASE_ADDR_1, BaudRatePrescaler, BitTiming, DataWord1, DataWord2, Dlc,
+        EnableBit, MmioRegisters, ModeSelect, SwReset, TxIdentifier,
     },
     slcr::reset::DualClockReset,
 };
@@ -148,6 +148,69 @@ impl BitTimingConfig {
 #[error("invalid CAN bit timing")]
 pub struct InvalidBitTiming;
 
+/// Standard 11-bit CAN data frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandardFrame {
+    id: u16,
+    data: [u8; 8],
+    len: u8,
+}
+
+impl StandardFrame {
+    /// Construct a Standard CAN data frame.
+    ///
+    /// The identifier must fit in the 11-bit Standard CAN identifier field and
+    /// the payload may contain at most eight bytes.
+    pub fn new(id: u16, data: &[u8]) -> Result<Self, InvalidFrame> {
+        if id > 0x07ff || data.len() > 8 {
+            return Err(InvalidFrame);
+        }
+
+        let mut frame_data = [0u8; 8];
+        frame_data[..data.len()].copy_from_slice(data);
+
+        Ok(Self {
+            id,
+            data: frame_data,
+            len: data.len() as u8,
+        })
+    }
+
+    /// Standard 11-bit identifier.
+    #[inline]
+    pub const fn id(&self) -> u16 {
+        self.id
+    }
+
+    /// Payload.
+    #[inline]
+    pub fn data(&self) -> &[u8] {
+        &self.data[..self.len as usize]
+    }
+
+    /// Data length code.
+    #[inline]
+    pub const fn len(&self) -> u8 {
+        self.len
+    }
+
+    /// Whether the payload is empty.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// Invalid CAN frame.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid CAN frame")]
+pub struct InvalidFrame;
+
+/// The CAN transmit FIFO currently has no free entry.
+#[derive(Debug, thiserror::Error)]
+#[error("CAN transmit FIFO is full")]
+pub struct TxFifoFull;
+
 /// Processing-system CAN controller.
 ///
 /// This initial abstraction owns the register block and establishes controller
@@ -251,6 +314,76 @@ impl Can {
         can.enable_ref_clock();
         reset(id);
         can
+    }
+
+    /// Return whether the transmit FIFO can accept another frame.
+    #[inline]
+    pub fn tx_ready(&self) -> bool {
+        !self.regs.read_status().tx_fifo_full()
+    }
+
+    /// Attempt to enqueue one Standard CAN data frame.
+    ///
+    /// The DLC and payload words are written first. Writing the identifier
+    /// register last commits the prepared frame to the TX FIFO.
+    pub fn try_transmit(&mut self, frame: &StandardFrame) -> Result<(), TxFifoFull> {
+        if !self.tx_ready() {
+            return Err(TxFifoFull);
+        }
+
+        let data = frame.data;
+
+        self.regs.write_tx_fifo_dlc(
+            Dlc::builder()
+                .with_data_length_code(u4::new(frame.len))
+                .build(),
+        );
+
+        self.regs.write_tx_fifo_word1(
+            DataWord1::builder()
+                .with_data_byte_0(data[0])
+                .with_data_byte_1(data[1])
+                .with_data_byte_2(data[2])
+                .with_data_byte_3(data[3])
+                .build(),
+        );
+
+        self.regs.write_tx_fifo_word2(
+            DataWord2::builder()
+                .with_data_byte_4(data[4])
+                .with_data_byte_5(data[5])
+                .with_data_byte_6(data[6])
+                .with_data_byte_7(data[7])
+                .build(),
+        );
+
+        // The identifier register is intentionally written last. According to
+        // the CAN register interface, this enqueues the frame assembled from
+        // the previously written DLC and data registers.
+        self.regs.write_tx_fifo_id(
+            TxIdentifier::builder()
+                .with_standard_id(u11::new(frame.id))
+                .with_substitute_remote_request(false)
+                .with_extended_frame(false)
+                .with_extended_id(u18::new(0))
+                .with_remote_transmission_request(false)
+                .build(),
+        );
+
+        Ok(())
+    }
+
+    /// Block until the TX FIFO accepts the Standard CAN data frame.
+    ///
+    /// This function has no timeout. If the CAN controller or bus cannot make
+    /// transmit progress, it can wait indefinitely.
+    pub fn transmit_blocking(&mut self, frame: &StandardFrame) {
+        loop {
+            match self.try_transmit(frame) {
+                Ok(()) => return,
+                Err(TxFifoFull) => core::hint::spin_loop(),
+            }
+        }
     }
 
     /// CAN controller ID.
