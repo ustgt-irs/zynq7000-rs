@@ -601,6 +601,41 @@ impl Can {
     }
 }
 
+/// Handle receive-related interrupts for one CAN peripheral.
+///
+/// This helper is intended to be called from the interrupt handler registered
+/// for the corresponding CAN bank. Frame delivery remains application-owned;
+/// the callback may forward received frames to a queue, channel, task, or
+/// other consumer.
+///
+/// Interrupts unrelated to the RX path are left untouched.
+///
+/// # Safety
+///
+/// This must only be called from an interrupt context associated with
+/// `peripheral`. The caller must ensure that interrupt-time register access
+/// does not race with incompatible access to the same CAN peripheral.
+pub unsafe fn on_interrupt_rx(
+    peripheral: CanId,
+    on_frame: impl FnMut(ReceivedFrame),
+) -> Result<(), ReceiveError> {
+    // SAFETY: Upheld by the caller. Do not use `Can::new_generic` here because
+    // an interrupt handler must not reset or reinitialize the peripheral.
+    let regs = unsafe { peripheral.steal_regs() };
+    let mut can = Can {
+        regs,
+        id: peripheral,
+    };
+
+    let status = can.regs.read_interrupt_status();
+
+    if !status.rx_fifo_not_empty() && !status.message_received() {
+        return Ok(());
+    }
+
+    can.drain_rx_fifo(on_frame)
+}
+
 /// Reset one CAN controller through the SLCR.
 ///
 /// This affects the selected processing-system CAN peripheral and therefore
