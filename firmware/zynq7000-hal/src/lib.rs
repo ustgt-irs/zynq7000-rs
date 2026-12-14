@@ -38,6 +38,7 @@ use zynq7000::{
 };
 
 pub mod cache;
+pub mod can;
 mod clock_calc;
 pub mod clocks;
 pub mod ddr;
