@@ -7,7 +7,7 @@ use arbitrary_int::{u2, u3, u4, u11, u18};
 use zynq7000::{
     can::{
         BASE_ADDR_0, BASE_ADDR_1, BaudRatePrescaler, BitTiming, DataWord1, DataWord2, Dlc,
-        EnableBit, MmioRegisters, ModeSelect, SwReset, TxIdentifier,
+        EnableBit, InterruptClear, MmioRegisters, ModeSelect, SwReset, TxIdentifier,
     },
     slcr::reset::DualClockReset,
 };
@@ -201,6 +201,76 @@ impl StandardFrame {
     }
 }
 
+/// Frame received from the CAN RX FIFO.
+///
+/// Both Standard and Extended CAN identifiers are represented. Remote frames
+/// retain their identifier and DLC but should not be interpreted as carrying a
+/// normal data payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceivedFrame {
+    id: u32,
+    extended: bool,
+    remote: bool,
+    data: [u8; 8],
+    len: u8,
+    timestamp: u16,
+}
+
+impl ReceivedFrame {
+    /// CAN identifier.
+    ///
+    /// Standard identifiers use the lower 11 bits and Extended identifiers use
+    /// the lower 29 bits.
+    #[inline]
+    pub const fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Whether this frame uses the 29-bit Extended CAN identifier format.
+    #[inline]
+    pub const fn is_extended(&self) -> bool {
+        self.extended
+    }
+
+    /// Whether this is a Remote Transmission Request frame.
+    #[inline]
+    pub const fn is_remote(&self) -> bool {
+        self.remote
+    }
+
+    /// Data length code.
+    #[inline]
+    pub const fn len(&self) -> u8 {
+        self.len
+    }
+
+    /// Whether the frame contains no data bytes.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Valid received data bytes.
+    #[inline]
+    pub fn data(&self) -> &[u8] {
+        &self.data[..self.len as usize]
+    }
+
+    /// 16-bit receive timestamp supplied by the CAN controller.
+    #[inline]
+    pub const fn timestamp(&self) -> u16 {
+        self.timestamp
+    }
+}
+
+/// Error encountered while decoding an RX FIFO entry.
+#[derive(Debug, thiserror::Error)]
+pub enum ReceiveError {
+    /// Classical CAN frames may contain at most eight data bytes.
+    #[error("received invalid CAN DLC {0}")]
+    InvalidDlc(u8),
+}
+
 /// Invalid CAN frame.
 #[derive(Debug, thiserror::Error)]
 #[error("invalid CAN frame")]
@@ -314,6 +384,138 @@ impl Can {
         can.enable_ref_clock();
         reset(id);
         can
+    }
+
+    /// Return whether at least one message is present in the RX FIFO.
+    #[inline]
+    pub fn rx_pending(&self) -> bool {
+        self.regs.read_interrupt_status().rx_fifo_not_empty()
+    }
+
+    /// Enable receive-related CAN interrupts.
+    ///
+    /// Both RX FIFO-not-empty and successful-message-received sources are
+    /// enabled. Applications may route the shared CAN interrupt through their
+    /// own handler and call [Self::drain_rx_fifo].
+    pub fn enable_rx_interrupts(&mut self) {
+        self.regs.modify_interrupt_enable(|val| {
+            val.with_rx_fifo_not_empty(true).with_message_received(true)
+        });
+    }
+
+    /// Disable receive-related CAN interrupts.
+    pub fn disable_rx_interrupts(&mut self) {
+        self.regs.modify_interrupt_enable(|val| {
+            val.with_rx_fifo_not_empty(false)
+                .with_message_received(false)
+        });
+    }
+
+    /// Clear the receive interrupt causes serviced by the RX path.
+    pub fn clear_rx_interrupts(&mut self) {
+        self.regs.write_interrupt_clear(
+            InterruptClear::new_with_raw_value(0)
+                .with_rx_fifo_not_empty(true)
+                .with_message_received(true),
+        );
+    }
+
+    /// Attempt to read one frame from the RX FIFO.
+    ///
+    /// All four RX FIFO words are read for every message, as required by the
+    /// Zynq-7000 CAN controller.
+    pub fn try_receive(&mut self) -> Result<Option<ReceivedFrame>, ReceiveError> {
+        if !self.rx_pending() {
+            return Ok(None);
+        }
+
+        // The hardware requires all four message words to be read for every
+        // RX FIFO entry, independent of the DLC.
+        let identifier = self.regs.read_rx_fifo_id();
+        let dlc = self.regs.read_rx_fifo_dlc();
+        let word1 = self.regs.read_rx_fifo_word1();
+        let word2 = self.regs.read_rx_fifo_word2();
+
+        let len = dlc.data_length_code().value();
+        if len > 8 {
+            // The entry has already been consumed at this point because the
+            // complete RX FIFO message was read. Report the invalid DLC rather
+            // than attempting to interpret invalid payload bytes.
+            return Err(ReceiveError::InvalidDlc(len));
+        }
+
+        let extended = identifier.extended_frame();
+
+        let id = if extended {
+            ((identifier.standard_id().value() as u32) << 18) | identifier.extended_id().value()
+        } else {
+            identifier.standard_id().value() as u32
+        };
+
+        let remote = if extended {
+            identifier.remote_transmission_request()
+        } else {
+            identifier.substitute_remote_request()
+        };
+
+        let data = [
+            word1.data_byte_0(),
+            word1.data_byte_1(),
+            word1.data_byte_2(),
+            word1.data_byte_3(),
+            word2.data_byte_4(),
+            word2.data_byte_5(),
+            word2.data_byte_6(),
+            word2.data_byte_7(),
+        ];
+
+        Ok(Some(ReceivedFrame {
+            id,
+            extended,
+            remote,
+            data,
+            len,
+            timestamp: dlc.rx_timestamp(),
+        }))
+    }
+
+    /// Drain all currently pending RX FIFO messages.
+    ///
+    /// Frame delivery policy is intentionally left to the caller. The callback
+    /// may forward frames to a synchronous queue, Embassy channel, task, or
+    /// other application-specific consumer.
+    ///
+    /// Returns the first decoding error encountered. The corresponding FIFO
+    /// entry has still been fully consumed.
+    pub fn drain_rx_fifo(
+        &mut self,
+        mut on_frame: impl FnMut(ReceivedFrame),
+    ) -> Result<(), ReceiveError> {
+        let mut first_error = None;
+
+        loop {
+            match self.try_receive() {
+                Ok(Some(frame)) => on_frame(frame),
+                Ok(None) => break,
+                Err(error) => {
+                    // The malformed FIFO entry was already fully consumed by
+                    // try_receive(). Keep draining so later valid messages are
+                    // not stranded behind it, but preserve the first error for
+                    // the caller.
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+
+        // Clear RX causes only after the FIFO has been drained.
+        self.clear_rx_interrupts();
+
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Return whether the transmit FIFO can accept another frame.
