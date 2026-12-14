@@ -2,8 +2,13 @@
 //!
 //! Support for the Zynq-7000 processing-system CAN controllers.
 
+use arbitrary_int::{u2, u3, u4};
+
 use zynq7000::{
-    can::{BASE_ADDR_0, BASE_ADDR_1, MmioRegisters},
+    can::{
+        BASE_ADDR_0, BASE_ADDR_1, BaudRatePrescaler, BitTiming, EnableBit, MmioRegisters,
+        ModeSelect, SwReset,
+    },
     slcr::reset::DualClockReset,
 };
 
@@ -92,6 +97,57 @@ impl PsCan for MmioRegisters<'static> {
 #[error("register block is not a processing-system CAN peripheral")]
 pub struct InvalidPsCanError;
 
+/// Raw CAN bit-timing configuration.
+///
+/// The values stored here are the actual CAN timing quantities. The Zynq-7000
+/// register fields encode each value minus one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BitTimingConfig {
+    /// Baud-rate prescaler. Valid range: 1..=256.
+    pub prescaler: u16,
+    /// Synchronization jump width in time quanta. Valid range: 1..=4.
+    pub sync_jump_width: u8,
+    /// Time segment 1 in time quanta. Valid range: 1..=16.
+    pub time_segment_1: u8,
+    /// Time segment 2 in time quanta. Valid range: 1..=8.
+    pub time_segment_2: u8,
+}
+
+impl BitTimingConfig {
+    /// Create a raw CAN bit-timing configuration.
+    pub const fn new(
+        prescaler: u16,
+        sync_jump_width: u8,
+        time_segment_1: u8,
+        time_segment_2: u8,
+    ) -> Self {
+        Self {
+            prescaler,
+            sync_jump_width,
+            time_segment_1,
+            time_segment_2,
+        }
+    }
+
+    fn validate(self) -> Result<Self, InvalidBitTiming> {
+        if !(1..=256).contains(&self.prescaler)
+            || !(1..=4).contains(&self.sync_jump_width)
+            || !(1..=16).contains(&self.time_segment_1)
+            || !(1..=8).contains(&self.time_segment_2)
+            || self.sync_jump_width > self.time_segment_2
+        {
+            return Err(InvalidBitTiming);
+        }
+
+        Ok(self)
+    }
+}
+
+/// Invalid CAN bit-timing configuration.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid CAN bit timing")]
+pub struct InvalidBitTiming;
+
 /// Processing-system CAN controller.
 ///
 /// This initial abstraction owns the register block and establishes controller
@@ -104,6 +160,79 @@ pub struct Can {
 }
 
 impl Can {
+    /// Enable the CAN reference clock for this controller.
+    ///
+    /// This does not change the shared CAN reference-clock divisors or source.
+    /// It only enables the selected CAN instance.
+    pub fn enable_ref_clock(&mut self) {
+        // SAFETY: Only the selected CAN reference-clock enable bit is changed.
+        unsafe {
+            Slcr::with(|slcr| {
+                slcr.clk_ctrl().modify_can_clk_ctrl(|val| match self.id {
+                    CanId::Can0 => val.with_clk_0_act(true),
+                    CanId::Can1 => val.with_clk_1_act(true),
+                });
+            });
+        }
+    }
+
+    /// Put the controller into configuration mode.
+    pub fn enter_config_mode(&mut self) {
+        self.regs.write_software_reset(
+            SwReset::builder()
+                .with_enable(EnableBit::Config)
+                .with_reset(false)
+                .build(),
+        );
+    }
+
+    /// Configure the CAN controller's raw bit timing.
+    ///
+    /// The controller is placed in configuration mode before the timing
+    /// registers are changed.
+    pub fn configure_bit_timing(
+        &mut self,
+        config: BitTimingConfig,
+    ) -> Result<(), InvalidBitTiming> {
+        let config = config.validate()?;
+
+        self.enter_config_mode();
+
+        self.regs.write_mode_select(
+            ModeSelect::builder()
+                .with_snoop(false)
+                .with_loopback(false)
+                .with_sleep(false)
+                .build(),
+        );
+
+        self.regs.write_baudrate_prescaler(
+            BaudRatePrescaler::builder()
+                .with_prescaler((config.prescaler - 1) as u8)
+                .build(),
+        );
+
+        self.regs.write_bit_timing(
+            BitTiming::builder()
+                .with_sync_jump_width(u2::new(config.sync_jump_width - 1))
+                .with_time_segment_1(u4::new(config.time_segment_1 - 1))
+                .with_time_segment_2(u3::new(config.time_segment_2 - 1))
+                .build(),
+        );
+
+        Ok(())
+    }
+
+    /// Enable normal CAN operation.
+    pub fn enable(&mut self) {
+        self.regs.write_software_reset(
+            SwReset::builder()
+                .with_enable(EnableBit::NormalLoopBackOrSleep)
+                .with_reset(false)
+                .build(),
+        );
+    }
+
     /// Create a CAN controller from a processing-system CAN register block.
     pub fn new(can: impl PsCan) -> Result<Self, InvalidPsCanError> {
         let id = can.can_id().ok_or(InvalidPsCanError)?;
@@ -118,7 +247,10 @@ impl Can {
     pub fn new_generic(id: CanId, regs: MmioRegisters<'static>) -> Self {
         enable_amba_peripheral_clock(id.periph_select());
 
-        Self { regs, id }
+        let mut can = Self { regs, id };
+        can.enable_ref_clock();
+        reset(id);
+        can
     }
 
     /// CAN controller ID.
