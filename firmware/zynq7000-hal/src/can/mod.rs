@@ -2,7 +2,10 @@
 //!
 //! Support for the Zynq-7000 processing-system CAN controllers.
 
+use core::task::Poll;
+
 use arbitrary_int::{u2, u3, u4, u11, u18};
+use embassy_sync::waitqueue::AtomicWaker;
 
 use zynq7000::{
     can::{
@@ -14,6 +17,8 @@ use zynq7000::{
 
 use crate::{PeriphSelect, enable_amba_peripheral_clock, slcr::Slcr};
 
+static CAN_TX_WAKERS: [AtomicWaker; 2] = [const { AtomicWaker::new() }; 2];
+
 /// Processing-system CAN peripheral ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanId {
@@ -24,6 +29,14 @@ pub enum CanId {
 }
 
 impl CanId {
+    #[inline]
+    const fn index(self) -> usize {
+        match self {
+            Self::Can0 => 0,
+            Self::Can1 => 1,
+        }
+    }
+
     /// GIC interrupt associated with this CAN controller.
     #[inline]
     pub const fn interrupt_id(&self) -> crate::Interrupt {
@@ -575,6 +588,61 @@ impl Can {
         Ok(())
     }
 
+    /// Enable the successful-transmission interrupt used to wait for TX FIFO
+    /// space.
+    fn enable_tx_wait_interrupt(&mut self) {
+        self.regs
+            .modify_interrupt_enable(|val| val.with_message_transmitted(true));
+    }
+
+    /// Disable the successful-transmission interrupt used by asynchronous TX.
+    fn disable_tx_wait_interrupt(&mut self) {
+        self.regs
+            .modify_interrupt_enable(|val| val.with_message_transmitted(false));
+    }
+
+    /// Clear a pending successful-transmission interrupt.
+    fn clear_tx_wait_interrupt(&mut self) {
+        self.regs.write_interrupt_clear(
+            InterruptClear::new_with_raw_value(0).with_message_transmitted(true),
+        );
+    }
+
+    /// Wait asynchronously for TX FIFO space and enqueue one Standard CAN
+    /// frame.
+    ///
+    /// This returns once the frame has been accepted by the TX FIFO. It does
+    /// not wait for that frame to finish transmission on the CAN bus.
+    ///
+    /// When the FIFO is full, the future relies on [on_interrupt_tx] being
+    /// called from the interrupt handler for this CAN controller.
+    pub async fn transmit_async(&mut self, frame: &StandardFrame) {
+        let idx = self.id.index();
+        let guard = TxWaitGuard { can: self };
+
+        core::future::poll_fn(|cx| {
+            CAN_TX_WAKERS[idx].register(cx.waker());
+
+            if guard.can.try_transmit(frame).is_ok() {
+                guard.can.disable_tx_wait_interrupt();
+                return Poll::Ready(());
+            }
+
+            guard.can.clear_tx_wait_interrupt();
+            guard.can.enable_tx_wait_interrupt();
+
+            // Close the race between observing a full FIFO and enabling the
+            // interrupt.
+            if guard.can.try_transmit(frame).is_ok() {
+                guard.can.disable_tx_wait_interrupt();
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
     /// Block until the TX FIFO accepts the Standard CAN data frame.
     ///
     /// This function has no timeout. If the CAN controller or bus cannot make
@@ -599,6 +667,49 @@ impl Can {
     pub fn release(self) -> MmioRegisters<'static> {
         self.regs
     }
+}
+
+/// Disables the async-TX wake interrupt if a transmit future is cancelled.
+struct TxWaitGuard<'a> {
+    can: &'a mut Can,
+}
+
+impl Drop for TxWaitGuard<'_> {
+    fn drop(&mut self) {
+        self.can.disable_tx_wait_interrupt();
+    }
+}
+
+/// Handle successful-transmission interrupts used by asynchronous CAN TX.
+///
+/// This helper only wakes a task waiting for TX FIFO space. Actual frame
+/// serialization remains in [Can::try_transmit].
+///
+/// # Safety
+///
+/// This must only be called from an interrupt context associated with
+/// `peripheral`. The caller must ensure that interrupt-time register access
+/// does not race with incompatible access to the same CAN peripheral.
+pub unsafe fn on_interrupt_tx(peripheral: CanId) {
+    // SAFETY: Upheld by the caller. Construct the register view directly so
+    // interrupt handling never resets or reinitializes the controller.
+    let regs = unsafe { peripheral.steal_regs() };
+    let mut can = Can {
+        regs,
+        id: peripheral,
+    };
+
+    let enabled = can.regs.read_interrupt_enable();
+    let status = can.regs.read_interrupt_status();
+
+    if !enabled.message_transmitted() || !status.message_transmitted() {
+        return;
+    }
+
+    can.disable_tx_wait_interrupt();
+    can.clear_tx_wait_interrupt();
+
+    CAN_TX_WAKERS[peripheral.index()].wake();
 }
 
 /// Handle receive-related interrupts for one CAN peripheral.
