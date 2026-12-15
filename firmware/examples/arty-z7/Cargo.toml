@@ -2,7 +2,7 @@
 name = "arty_z7"
 version = "0.1.0"
 edition = "2024"
-description = "Embassy examples for the Zynq7000 SoC"
+description = "Embassy examples for the Arty-Z7 development board"
 repository = "https://github.com/ustgt-irs/zynq7000-rs"
 license = "MIT OR Apache-2.0"
 keywords = ["no-std", "arm", "cortex-a", "amd", "zynq7000"]
