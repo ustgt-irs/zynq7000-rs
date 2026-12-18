@@ -7,11 +7,7 @@ use core::panic::PanicInfo;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Ticker};
 use z7_defmt_rtt as _;
-use zynq7000_hal::{
-    BootMode,
-    clocks, generic_interrupt_handler,
-    gpio, gtc,
-};
+use zynq7000_hal::{BootMode, clocks, generic_interrupt_handler, gpio, gtc};
 
 use zynq7000_rt as _;
 
@@ -26,14 +22,9 @@ const EMIO_PIN_LD1: usize = 1;
 const EMIO_PIN_LD2: usize = 2;
 const EMIO_PIN_LD3: usize = 3;
 
-const EMIO_PIN_LD4_R: usize = 4;
 const EMIO_PIN_LD4_G: usize = 5;
-const EMIO_PIN_LD4_B: usize = 6;
 
-const EMIO_PIN_LD5_R: usize = 7;
 const EMIO_PIN_LD5_G: usize = 8;
-const EMIO_PIN_LD5_B: usize = 9;
-
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) -> ! {
@@ -59,13 +50,31 @@ async fn main(_spawner: Spawner) -> ! {
     let mut mio_led = gpio::Output::new_for_mio(gpio_pins.mio.mio7, gpio::PinState::Low);
     // LD0-LD5 are driven by EMIO,
     let mut emio_leds: [gpio::Output; 6] = [
-        gpio::Output::new_for_emio(gpio_pins.emio.take(EMIO_PIN_LD0).unwrap(), gpio::PinState::Low),
-        gpio::Output::new_for_emio(gpio_pins.emio.take(EMIO_PIN_LD1).unwrap(), gpio::PinState::Low),
-        gpio::Output::new_for_emio(gpio_pins.emio.take(EMIO_PIN_LD2).unwrap(), gpio::PinState::Low),
-        gpio::Output::new_for_emio(gpio_pins.emio.take(EMIO_PIN_LD3).unwrap(), gpio::PinState::Low),
+        gpio::Output::new_for_emio(
+            gpio_pins.emio.take(EMIO_PIN_LD0).unwrap(),
+            gpio::PinState::Low,
+        ),
+        gpio::Output::new_for_emio(
+            gpio_pins.emio.take(EMIO_PIN_LD1).unwrap(),
+            gpio::PinState::Low,
+        ),
+        gpio::Output::new_for_emio(
+            gpio_pins.emio.take(EMIO_PIN_LD2).unwrap(),
+            gpio::PinState::Low,
+        ),
+        gpio::Output::new_for_emio(
+            gpio_pins.emio.take(EMIO_PIN_LD3).unwrap(),
+            gpio::PinState::Low,
+        ),
         // LD4 and LD5 are RBG LEDS, use green to match LD0-3
-        gpio::Output::new_for_emio(gpio_pins.emio.take(EMIO_PIN_LD4_G).unwrap(), gpio::PinState::Low),
-        gpio::Output::new_for_emio(gpio_pins.emio.take(EMIO_PIN_LD5_G).unwrap(), gpio::PinState::Low),
+        gpio::Output::new_for_emio(
+            gpio_pins.emio.take(EMIO_PIN_LD4_G).unwrap(),
+            gpio::PinState::Low,
+        ),
+        gpio::Output::new_for_emio(
+            gpio_pins.emio.take(EMIO_PIN_LD5_G).unwrap(),
+            gpio::PinState::Low,
+        ),
     ];
     loop {
         mio_led.toggle();
@@ -87,7 +96,6 @@ pub fn irq_handler() {
         panic!("Generic interrupt handler failed handling {:?}", e);
     }
 }
-
 
 #[zynq7000_rt::exception(DataAbort)]
 fn data_abort_handler(_faulting_addr: usize) -> ! {
