@@ -8,9 +8,12 @@ members = [
   "examples/simple",
   "examples/embassy",
   "examples/zedboard",
+  "examples/arty-z7",
 
   "zedboard-bsp",
   "zedboard-qspi-flasher",
+
+  "arty-z7-bsp",
   "z7-defmt-rtt"
 ]
 

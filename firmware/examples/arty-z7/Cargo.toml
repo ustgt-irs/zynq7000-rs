@@ -1,0 +1,20 @@
+[package]
+name = "arty_z7"
+version = "0.1.0"
+edition = "2024"
+description = "Embassy examples for the Arty-Z7 development board"
+repository = "https://github.com/ustgt-irs/zynq7000-rs"
+license = "MIT OR Apache-2.0"
+keywords = ["no-std", "arm", "cortex-a", "amd", "zynq7000"]
+categories = ["embedded", "no-std", "hardware-support"]
+
+[dependencies]
+aarch32-cpu = { version = "0.4", features = ["critical-section-single-core"] }
+zynq7000-rt = { path = "../../zynq7000-rt" }
+zynq7000 = { path = "../../zynq7000" }
+zynq7000-hal = { path = "../../zynq7000-hal", features = ["time-driver-gtc", "defmt"] }
+z7-defmt-rtt = { path = "../../z7-defmt-rtt" }
+defmt = "1"
+
+embassy-executor = { version = "0.10", features = ["platform-cortex-ar", "executor-thread"] }
+embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
