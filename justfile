@@ -26,6 +26,11 @@ prepare-repo: download-zed-gateware
 download-zed-gateware:
     curl -L -o {{justfile_directory()}}/zedboard-gateware/zedboard-rust.bit "https://www.dropbox.com/scl/fi/oos5l6qknb4nom7tvbx1t/zedboard-rust.bit?rlkey=ikjec7e6v6rdih7hbti4jhet3&st=av4wf83u&dl=1"
 
+# Download arty-z7 example bitstream
+download-arty-z7-bitstream:
+    curl -L -o {{justfile_directory()}}/firmware/examples/arty-z7/arty-z7-example-design.bit "https://htk-zynq700-rs.s3.us-east-1.amazonaws.com/arty-z7-example-design.bit"
+
+
 # Export the zedboard-rust Vivado project as a *.xsa hardware platform (zedboard-rust.xsa),
 # including the bitstream. Requires that the project has already been implemented (`impl_1`) and
 # a bitstream generated, e.g. via the Vivado GUI, and that `vivado` is on PATH.
