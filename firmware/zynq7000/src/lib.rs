@@ -84,6 +84,10 @@ pub struct Peripherals {
     pub i2c_0: i2c::MmioRegisters<'static>,
     /// I2C controller 1.
     pub i2c_1: i2c::MmioRegisters<'static>,
+    /// CAN controller 0.
+    pub can_0: can::MmioRegisters<'static>,
+    /// CAN controller 1.
+    pub can_1: can::MmioRegisters<'static>,
     /// Global timer counter.
     pub gtc: gtc::MmioRegisters<'static>,
     /// GPIO controller.
@@ -143,6 +147,8 @@ impl Peripherals {
                 spi_1: spi::Registers::new_mmio_fixed_1(),
                 i2c_0: i2c::Registers::new_mmio_fixed_0(),
                 i2c_1: i2c::Registers::new_mmio_fixed_1(),
+                can_0: can::Registers::new_mmio_fixed0(),
+                can_1: can::Registers::new_mmio_fixed1(),
                 ttc_0: ttc::Registers::new_mmio_fixed_0(),
                 ttc_1: ttc::Registers::new_mmio_fixed_1(),
                 eth_0: eth::Registers::new_mmio_fixed_0(),
