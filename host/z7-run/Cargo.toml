@@ -11,8 +11,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Must match x7dap's own probe-rs source exactly (see x7dap/Cargo.toml). A different source,
 # even pointing at identical code, makes Cargo treat it as a distinct crate, breaking every
 # JtagChain/ScanChainElement type shared between the two.
-probe-rs = { git = "https://github.com/probe-rs/probe-rs.git", rev = "187f19a8ce463e75470f48583fb3a3986403b145" }
-x7dap = { git = "https://github.com/ustgt-irs/x7dap.git", rev = "78a4ea747abcc54f6d80b7a94632907b43176fae" }
+probe-rs = { git = "https://github.com/probe-rs/probe-rs.git", rev = "2eedde39c4ae54126e3e680b7c137a13ba189c28" }
+x7dap = { git = "https://github.com/ustgt-irs/x7dap.git", rev = "ee65ee618d75b1d90f99c898610a1e5f67db387f" }
 anyhow = { version = "1" }
 ron = { version = "0.12" }
 toml = "1.1.4"
